@@ -149,6 +149,30 @@ def verificar(planilha_olodum, painel_json=None, log=print, completo=False):
         else:
             log('OK  consulta "%s": %s (salva em %s), %d linhas iguais na OLODUM' % (nome, caminho.name, quando, n_olodum - 1))
 
+    # Painel quase todo sem data: o PROCV da DATA PLANEJADA não está achando a data na coluna E.
+    if painel_json and Path(painel_json).exists():
+        try:
+            linhas_painel = json.loads(Path(painel_json).read_text(encoding="utf-8"))
+            total = sum(r["previsto"] for r in linhas_painel)
+            com_data = sum(r["previsto"] for r in linhas_painel if re.match(r"^\d{4}-\d{2}-\d{2}$", r["data_planejada"]))
+            if total and com_data < total / 2:
+                exemplo = ""
+                try:
+                    wb = openpyxl.load_workbook(planilha_olodum, read_only=True, data_only=True)
+                    aba = ABA_DA_CONSULTA.get(CONSULTA_DATAS, CONSULTA_DATAS)
+                    if aba in wb.sheetnames:
+                        cab = next(wb[aba].iter_rows(max_row=1, values_only=True), ())
+                        exemplo = (" Cabeçalho da aba %s da OLODUM: %s (o PROCV pega o subsistema na coluna D e a "
+                                   "data na coluna E)." % (aba, ", ".join(
+                                       "%s=%s" % (openpyxl.utils.get_column_letter(i + 1), c) for i, c in enumerate(cab))))
+                    wb.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                aviso("só %d de %d registros do painel têm data planejada: a coluna DATA PLANEJADA da PCP_ATIVIDADE "
+                      "está vindo vazia, 0 ou #N/D.%s" % (com_data, total, exemplo))
+        except Exception as e:  # noqa: BLE001
+            aviso("não consegui conferir as datas do painel (%s)" % e)
+
     # Data planejada: painel x 04-Dataplanejamento.
     if fonte_datas and painel_json and Path(painel_json).exists():
         try:

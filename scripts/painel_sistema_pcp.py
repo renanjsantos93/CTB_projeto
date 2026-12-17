@@ -46,7 +46,10 @@ def etapa_da_fase(fase):
 
 def data_planejada(v):
     """Data ISO (aaaa-mm-dd), ou o texto da célula quando não é data. Aceita data do Excel, número de série
-    do Excel (ex.: 46371) e texto dd/mm/aaaa ou aaaa-mm-dd."""
+    do Excel (ex.: 46371) e texto dd/mm/aaaa ou aaaa-mm-dd. PROCV que acha o subsistema numa linha sem data
+    devolve 0, que numa célula com formato de data chega como hora 00:00:00: é "Sem data planejada"."""
+    if isinstance(v, datetime.time):
+        return "Sem data planejada"
     if hasattr(v, "date"):
         return v.date().isoformat()
     if isinstance(v, (int, float)) and 30000 < v < 80000:
@@ -113,6 +116,7 @@ def main(planilha, saida, saida_pendentes=None):
     descricoes = {}
     desc_sub = {}
     pendentes = []
+    zerados = 0
     for valores in linhas:
         if not any(valores):
             continue
@@ -127,6 +131,7 @@ def main(planilha, saida, saida_pendentes=None):
         atividade = re.sub(r"\s*\(\s*449\.[^)]*\)\s*$", "", r["ATIVIDADE"] or "").strip()
         atividade = re.sub(r"\s*-\s*$", "", atividade)
         planejada = data_planejada(r.get(col_planejada))
+        zerados += isinstance(r.get(col_planejada), datetime.time) or r.get(col_planejada) == 0
         skid = depara(r.get("DEPARA DE SKID"), "Skid não cadastrado")
         area = depara(r.get("DEPARA DE AREA"), "Área não cadastrada")
         fornecedor = depara(r.get("FORNECEDOR"), "Fornecedor não cadastrado")
@@ -178,6 +183,10 @@ def main(planilha, saida, saida_pendentes=None):
             json.dump(pendentes, f, ensure_ascii=False, separators=(",", ":"))
     com_data = sum(r["previsto"] for r in rows if re.match(r"^\d{4}-\d{2}-\d{2}$", r["data_planejada"]))
     print(f"{len(rows)} linhas, {sum(r['previsto'] for r in rows)} registros, {com_data} com data planejada")
+    if zerados:
+        print(f"AVISO: {zerados} registros com DATA PLANEJADA = 0 (no Excel aparece 00/01/1900 ou 00:00:00): o PROCV "
+              "acha o subsistema na coluna D da aba DATAPLANEJADA, mas a coluna E dessa linha está vazia. Confira se a "
+              "data continua na coluna E da 04-Dataplanejamento; no painel esses registros ficam sem data planejada")
     if not com_data:
         print("AVISO: nenhum registro com data planejada; confira a coluna DATA PLANEJADA da PCP_ATIVIDADE "
               "(se está com #N/D, a consulta da 04-Dataplanejamento não atualizou)")
