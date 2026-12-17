@@ -247,7 +247,7 @@
     .pn.pn-imprime-pastas #matriz { display: none !important; }
     .pn.pn-imprime-pastas #pastas { break-before: auto; }
     /* Botão da lista de pendências: imprime só a lista, inteira (sem a rolagem da tela). */
-    .pn.pn-imprime-lista #matriz, .pn.pn-imprime-lista #pastas, .pn.pn-imprime-lista .pn-lp-gerar { display: none !important; }
+    .pn.pn-imprime-lista #matriz, .pn.pn-imprime-lista #pastas, .pn.pn-imprime-lista .pn-lp-gerar, .pn.pn-imprime-lista .pn-pend-fechar { display: none !important; }
     .pn.pn-imprime-lista #lista-pendencias { display: flex !important; }
     .pn.pn-imprime-lista .pn-lp-scroll { max-height: none !important; overflow: visible !important; }
     .pn.pn-imprime-lista .pn-lp th { position: static; }
@@ -449,8 +449,11 @@
       <div>
         <h2 class="pn-h2">Lista de pendências abertas <span class="pn-qtd" data-draw="lp-qtd" data-source="pendlista">—</span></h2>
         <p class="pn-note pn-esc-sub" hidden>Só as pendências do subsistema <b data-draw="sub-nome">—</b>.</p>
+        <p class="pn-note pn-pend-dica">Clique numa célula de Pendências do avanço por subsistema para ver aqui só as pendências abertas daquela linha e categoria.</p>
+        <p class="pn-note pn-pend-sel" hidden>Selecionado: <b data-draw="pend-titulo" data-source="pendlista">—</b></p>
       </div>
       <div class="pn-lp-acoes">
+        <button type="button" class="pn-btn pn-pend-fechar pn-pend-sel" hidden>Limpar seleção</button>
         <button type="button" class="pn-btn pn-chip pn-lp-gerar">Gerar lista de pendências (Excel)</button>
         <span class="pn-print-acoes">
           <button type="button" class="pn-btn pn-chip pn-imprimir" data-quadro="lista">Imprimir / gerar PDF</button>
@@ -965,9 +968,11 @@
       });
       const tot = totalDa(cel);
       celula(tr, tot, 'pn-mx-tot', tot && abre({ tipo: 'T' }));
-      if (comPend) PEND_CAT.forEach(([cat], i) => {
+      // Células de pendência abrem a lista de pendências abertas só daquela linha e categoria.
+      if (comPend) PEND_CAT.forEach(([cat, nomeCat], i) => {
         const x = pend.get(linha + '|' + cat);
-        celula(tr, x ? { ...x, pct: x.previsto ? x.aprovado / x.previsto : 0 } : null, i ? (cat === 'TOTAL' ? 'pn-mx-pend-tot' : '') : 'pn-mx-pend');
+        celula(tr, x ? { ...x, pct: x.previsto ? x.aprovado / x.previsto : 0 } : null, i ? (cat === 'TOTAL' ? 'pn-mx-pend-tot' : '') : 'pn-mx-pend',
+          x && linha !== 'Busca|' ? () => abrirPendencias({ linha, rotulo, cat, nomeCat }) : null);
       });
       if (comJuntas) {
         const x = juntas.get(linha);
@@ -1121,12 +1126,32 @@
   // ---- Lista de pendências abertas ----------------------------------------------------------------
   // Mesmos filtros das pendências do quadro de subsistemas (sistema, subsistema clicado, disciplina, etapa, skid).
   const ORDEM_CAT = ['A - Impeditiva', 'B - Não impeditiva', 'RNC - Não conformidade'];
+  // Célula de pendência clicada no avanço por subsistema: { linha, rotulo, cat: 'A' | 'B' | 'RNC' | 'TOTAL', nomeCat }.
+  let selPend = null;
+  const mostrarSelPend = () => {
+    document.querySelectorAll('.pn-pend-dica').forEach((el) => { el.hidden = !!selPend; });
+    document.querySelectorAll('.pn-pend-sel').forEach((el) => { el.hidden = !selPend; });
+    ['pend-titulo', 'lp-qtd', 'lista-pend'].forEach((n) => dash.draw(n));
+  };
+  const abrirPendencias = (sel) => {
+    selPend = sel;
+    mostrarSelPend();
+    irPara('lista-pendencias');
+  };
+  document.querySelectorAll('.pn-pend-fechar').forEach((b) => b.addEventListener('click', () => { selPend = null; mostrarSelPend(); }));
+  dash.draw('pend-titulo', (el) => {
+    el.textContent = selPend ? selPend.rotulo + ' — ' + (selPend.cat === 'TOTAL' ? 'todas as categorias' : selPend.nomeCat) : '—';
+  });
   const listaPendencias = () => {
     const g = dash.data('pendlista');
     if (g.status !== 'ok') return null;
     const p = P();
+    const x = selPend;
+    const daSelecao = (r) => !x || ((x.linha.startsWith('Total|') || r.sistema + '|' + r.subsistema === x.linha)
+      && (x.cat === 'TOTAL' || String(r.categoria).split(' - ')[0].trim() === x.cat));
     const rows = g.data.filter((r) => (!p.s || r.sistema === p.s) && doSubsistema(p, r)
-      && (!p.D.length || p.dSet.has(r.disciplina)) && (!p.E.length || p.eSet.has(r.etapa)) && (!p.K.length || p.kSet.has(r.skid)));
+      && (!p.D.length || p.dSet.has(r.disciplina)) && (!p.E.length || p.eSet.has(r.etapa)) && (!p.K.length || p.kSet.has(r.skid))
+      && daSelecao(r));
     const pos = (v) => { const i = ORDEM_CAT.indexOf(v); return i < 0 ? 9 : i; };
     return rows.sort((a, b) => (a.subsistema === SEM_SUB) - (b.subsistema === SEM_SUB)
       || a.subsistema.localeCompare(b.subsistema, 'pt-BR') || a.sistema.localeCompare(b.sistema, 'pt-BR')
@@ -1140,6 +1165,13 @@
     tb.replaceChildren();
     const rows = listaPendencias();
     if (!rows) return;
+    if (!rows.length && selPend) {
+      const tr = tb.insertRow();
+      const c = tr.insertCell();
+      c.colSpan = 6;
+      c.textContent = 'Nenhuma pendência aberta: todas encerradas nesta seleção.';
+      return;
+    }
     let grupo = null;
     const porGrupo = new Map();
     for (const r of rows) porGrupo.set(r.sistema + '|' + r.subsistema, (porGrupo.get(r.sistema + '|' + r.subsistema) || 0) + 1);
