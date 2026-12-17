@@ -6,6 +6,7 @@ sozinho a aba e as colunas, então continua certo se a aba mudar de nome ou as c
   - coluna da data: na mesma aba, a de título "Data de conclusão" (não a "Data de conclusão - Replanejada");
     sem ela, a de título com "PLANEJ"; senão a com mais datas (empate: a mais perto, à direita, do subsistema).
 Cada subsistema fica com a primeira data válida da planilha (linha sem data é pulada, não vira 0).
+Sem data, mas com texto na coluna (ex.: "Concluído"), o painel mostra esse texto.
 Lê todas as abas que têm subsistemas da OLODUM. Os códigos são comparados sem espaços e com qualquer
 travessão como hífen. O subsistema que não está na planilha (ou está com o código errado) fica com a data
 do seu sistema (coluna SYSTEM / SOP), a mais tarde entre as linhas do sistema.
@@ -93,14 +94,18 @@ def _ler_aba(ws, conhecidos, sistemas):
 
     def valor(r, i):
         return r[i] if i is not None and i < len(r) else None
-    por_sub, por_sis, listados = {}, {}, set()
+    por_sub, por_sis, listados, por_sub_txt = {}, {}, set(), {}
     for r in linhas:
-        iso = data_iso(valor(r, col_data))
+        bruto = valor(r, col_data)
+        iso = data_iso(bruto)
         sub = _norm(valor(r, col_sub))
         if sub in conhecidos:
             listados.add(sub)
             if iso:
                 por_sub.setdefault(sub, iso)
+            elif isinstance(bruto, str) and re.sub(r"\s+", " ", bruto).strip() not in ("", "-", "—", "0"):
+                # Texto no lugar da data (ex.: "Concluído"): o painel mostra o texto.
+                por_sub_txt.setdefault(sub, re.sub(r"\s+", " ", bruto).strip())
         sis = _norm(valor(r, col_sis))
         if iso and sis in sistemas:
             por_sis[sis] = max(por_sis.get(sis, iso), iso)
@@ -110,28 +115,42 @@ def _ler_aba(ws, conhecidos, sistemas):
     texto = "aba %s: subsistema na coluna %s, %sdata na coluna %s" % (
         ws.title, nome(col_sub), "sistema na coluna %s, " % nome(col_sis) if col_sis is not None else "",
         nome(col_data))
-    return acertos, texto, por_sub, por_sis, listados
+    return acertos, texto, por_sub, por_sis, listados, por_sub_txt
 
 
 def ler_datas(planilha, subsistemas, sistemas=()):
     """Lê a 04-Dataplanejamento (todas as abas que têm subsistemas da OLODUM).
     Devolve (datas, texto) com datas = {"sub": {subsistema: iso}, "sis": {sistema: iso mais tarde},
+    "texto": {subsistema sem data: texto da coluna da data, ex. "Concluído"},
     "listados": {subsistemas que aparecem na planilha, com ou sem data}}; as chaves já normalizadas (norm)."""
     conhecidos = {_norm(s) for s in subsistemas if s}
     sistemas = {_norm(s) for s in sistemas if s}
     wb = openpyxl.load_workbook(planilha, read_only=True, data_only=True)
     abas = [a for a in (_ler_aba(ws, conhecidos, sistemas) for ws in wb.worksheets) if a]
     wb.close()
-    datas = {"sub": {}, "sis": {}, "listados": set()}
+    datas = {"sub": {}, "sis": {}, "texto": {}, "listados": set()}
     if not abas:
         return datas, "nenhuma aba de %s tem os subsistemas da OLODUM com datas" % Path(planilha).name
-    for _, _, por_sub, por_sis, listados in sorted(abas, key=lambda a: -a[0]):
+    for _, _, por_sub, por_sis, listados, por_sub_txt in sorted(abas, key=lambda a: -a[0]):
         for k, v in por_sub.items():
             datas["sub"].setdefault(k, v)
+        for k, v in por_sub_txt.items():
+            datas["texto"].setdefault(k, v)
         for k, v in por_sis.items():
             datas["sis"][k] = max(datas["sis"].get(k, v), v)
         datas["listados"] |= listados
-    return datas, "; ".join(a[1] for a in abas) + ": %d subsistemas com data" % len(datas["sub"])
+    for k in datas["sub"]:
+        datas["texto"].pop(k, None)  # data vale mais que texto (o subsistema pode estar em duas linhas)
+    # "CONCLUÍDO", "Concluído" e "concluído" viram um só (a grafia mais usada), para o filtro não repetir.
+    contagem = {}
+    for v in datas["texto"].values():
+        contagem[v] = contagem.get(v, 0) + 1
+    grafia = {}
+    for v in sorted(contagem, key=lambda v: (-contagem[v], v)):
+        grafia.setdefault(v.upper(), v)
+    datas["texto"] = {k: grafia[v.upper()] for k, v in datas["texto"].items()}
+    return datas, "; ".join(a[1] for a in abas) + ": %d subsistemas com data, %d com texto (ex.: %s)" % (
+        len(datas["sub"]), len(datas["texto"]), ", ".join(sorted(set(datas["texto"].values()))[:3]) or "nenhum")
 
 
 norm = _norm

@@ -157,6 +157,8 @@ def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
             sub_n, sis_n = painel_datas.norm(subsistema), painel_datas.norm(sistema)
             if sub_n in datas_04["sub"]:
                 planejada, de_onde = datas_04["sub"][sub_n], "subsistema na 04"
+            elif sub_n in datas_04["texto"]:
+                planejada, de_onde = datas_04["texto"][sub_n], "subsistema na 04"  # ex.: "Concluído"
             elif sis_n in datas_04["sis"]:
                 planejada = datas_04["sis"][sis_n]
                 de_onde = ("subsistema na 04 sem data: usei a data do sistema" if sub_n in datas_04["listados"]
