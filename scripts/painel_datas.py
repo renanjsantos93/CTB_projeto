@@ -3,8 +3,8 @@ r"""Data planejada de cada subsistema, lida direto da 04-Dataplanejamento (pasta
 O painel não depende mais do PROCV da coluna DATA PLANEJADA da OLODUM: lê a planilha da rede e acha
 sozinho a aba e as colunas, então continua certo se a aba mudar de nome ou as colunas mudarem de lugar.
   - coluna do subsistema: a que tem mais códigos iguais aos SUBSISTEMA da PCP_ATIVIDADE;
-  - coluna da data: na mesma aba, a de cabeçalho com "PLANEJ" que tenha datas; senão a com mais datas
-    (empate: a mais perto, à direita, da coluna do subsistema).
+  - coluna da data: na mesma aba, a de título "Data de conclusão" (não a "Data de conclusão - Replanejada");
+    sem ela, a de título com "PLANEJ"; senão a com mais datas (empate: a mais perto, à direita, do subsistema).
 Cada subsistema fica com a primeira data válida da planilha (linha sem data é pulada, não vira 0).
 
 Sozinho, mostra o que achou:  python painel_datas.py <04-Dataplanejamento.xlsx> [<OLODUM_BASEDADOS.xlsx>]
@@ -73,8 +73,13 @@ def ler_datas(planilha, subsistemas):
         for i, v in enumerate(r):
             if isinstance(v, str) and v.strip():
                 cabecalho.setdefault(i, v.strip())
-    planejadas = [i for i in datas_por_col if "PLANEJ" in _norm(cabecalho.get(i)).replace(" ", "")]
-    candidatas = planejadas or list(datas_por_col)
+    def titulo(i):
+        return _norm(cabecalho.get(i)).replace(" ", "")
+    # 1º "Data de conclusão" (a data do sistema; a coluna "Data de conclusão - Replanejada" não entra);
+    # 2º um título com "PLANEJ"; 3º qualquer coluna com datas.
+    candidatas = ([i for i in datas_por_col if "CONCLUS" in titulo(i) and "REPLANEJ" not in titulo(i)]
+                  or [i for i in datas_por_col if "PLANEJ" in titulo(i) and "REPLANEJ" not in titulo(i)]
+                  or list(datas_por_col))
     col_data = max(candidatas, key=lambda i: (datas_por_col[i], i > col_sub, -abs(i - col_sub)))
 
     datas = {}
