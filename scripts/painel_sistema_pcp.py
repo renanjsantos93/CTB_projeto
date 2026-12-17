@@ -102,8 +102,7 @@ def data_da_base(planilha, wb):
         os.path.getmtime(planilha), datetime.timezone.utc).replace(tzinfo=None)
 
 
-def painel_datas_norm(v):
-    return re.sub(r"\s+", " ", str(v or "")).strip().upper()
+ARQUIVO_SEM_DATA = "subsistemas_sem_data_04.csv"
 
 
 def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
@@ -115,21 +114,23 @@ def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
     atualizado_em = data_da_base(planilha, wb).replace(microsecond=0).isoformat() + "Z"
     linhas = wb["PCP_ATIVIDADE"].iter_rows(values_only=True)
     cab = next(linhas)
-    datas_04 = {}
+    datas_04 = None
+    origem = {}  # subsistema -> (sistema, de onde veio a data, data)
     if planilha_datas:
         import painel_datas
         linhas = [v for v in linhas if any(v)]
-        i_sub = cab.index("SUBSISTEMA")
+        i_sub, i_sis = cab.index("SUBSISTEMA"), cab.index("SISTEMA")
         try:
-            datas_04, como = painel_datas.ler_datas(planilha_datas, {v[i_sub] for v in linhas if len(v) > i_sub})
-            datas_04 = {painel_datas_norm(k): v for k, v in datas_04.items()}
+            datas_04, como = painel_datas.ler_datas(planilha_datas, {v[i_sub] for v in linhas if len(v) > i_sub},
+                                                    {v[i_sis] for v in linhas if len(v) > i_sis})
             print("Data planejada lida direto de %s (%s)" % (Path(planilha_datas).name, como))
         except Exception as e:  # noqa: BLE001
             print("AVISO: não consegui ler as datas de %s (%s); uso a coluna DATA PLANEJADA da OLODUM"
                   % (Path(planilha_datas).name, e))
-        if not datas_04:
+        if datas_04 is not None and not datas_04["sub"] and not datas_04["sis"]:
             print("AVISO: a %s não deu nenhuma data; uso a coluna DATA PLANEJADA da OLODUM"
                   % Path(planilha_datas).name)
+            datas_04 = None
     col_planejada = coluna(cab, "DATA PLANEJADA")
     col_grupo = coluna(cab, "GRUPO DE SUBSISTEMA")
     if col_planejada not in cab and not planilha_datas:
@@ -152,8 +153,22 @@ def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
         etapa = etapa_da_fase(r["FASE"])
         atividade = re.sub(r"\s*\(\s*449\.[^)]*\)\s*$", "", r["ATIVIDADE"] or "").strip()
         atividade = re.sub(r"\s*-\s*$", "", atividade)
-        if painel_datas_norm(subsistema) in datas_04:
-            planejada = datas_04[painel_datas_norm(subsistema)]
+        if datas_04 is not None:
+            sub_n, sis_n = painel_datas.norm(subsistema), painel_datas.norm(sistema)
+            if sub_n in datas_04["sub"]:
+                planejada, de_onde = datas_04["sub"][sub_n], "subsistema na 04"
+            elif sis_n in datas_04["sis"]:
+                planejada = datas_04["sis"][sis_n]
+                de_onde = ("subsistema na 04 sem data: usei a data do sistema" if sub_n in datas_04["listados"]
+                           else "subsistema não está na 04: usei a data do sistema")
+            else:
+                planejada = data_planejada(r.get(col_planejada))
+                de_onde = ("subsistema na 04 sem data" if sub_n in datas_04["listados"]
+                           else "subsistema e sistema não estão na 04")
+                de_onde += (": usei a DATA PLANEJADA da OLODUM" if re.match(r"^\d{4}-", planejada)
+                            else ": sem data planejada")
+            o = origem.setdefault(subsistema, [sistema, de_onde, planejada, 0])
+            o[3] += 1
         else:
             planejada = data_planejada(r.get(col_planejada))
             zerados += isinstance(r.get(col_planejada), datetime.time) or r.get(col_planejada) == 0
@@ -208,7 +223,19 @@ def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
             json.dump(pendentes, f, ensure_ascii=False, separators=(",", ":"))
     com_data = sum(r["previsto"] for r in rows if re.match(r"^\d{4}-\d{2}-\d{2}$", r["data_planejada"]))
     print(f"{len(rows)} linhas, {sum(r['previsto'] for r in rows)} registros, {com_data} com data planejada")
-    if zerados and not datas_04:
+    if origem:
+        resumo = defaultdict(int)
+        for _, de_onde, _, _ in origem.values():
+            resumo[de_onde] += 1
+        print("Data planejada por subsistema: " + "; ".join("%d %s" % (n, k) for k, n in sorted(resumo.items())))
+        # Lista para conferir na Excel: os subsistemas que não pegaram a data da própria linha da 04.
+        with open(Path(saida).with_name(ARQUIVO_SEM_DATA), "w", encoding="utf-8-sig", newline="") as f:
+            f.write("SISTEMA;SUBSISTEMA;REGISTROS;DATA NO PAINEL;SITUAÇÃO\n")
+            for sub, (sis, de_onde, dp, n) in sorted(origem.items(), key=lambda x: (str(x[1][0]), str(x[0]))):
+                if de_onde != "subsistema na 04":
+                    data_txt = "%s/%s/%s" % (dp[8:10], dp[5:7], dp[:4]) if re.match(r"^\d{4}-\d{2}-\d{2}$", dp) else dp
+                    f.write("%s;%s;%d;%s;%s\n" % (sis, sub, n, data_txt, de_onde))
+    if zerados and datas_04 is None:
         print(f"AVISO: {zerados} registros com DATA PLANEJADA = 0 (no Excel aparece 00/01/1900 ou 00:00:00): o PROCV "
               "acha o subsistema na coluna D da aba DATAPLANEJADA, mas a coluna E dessa linha está vazia. Confira se a "
               "data continua na coluna E da 04-Dataplanejamento; no painel esses registros ficam sem data planejada")

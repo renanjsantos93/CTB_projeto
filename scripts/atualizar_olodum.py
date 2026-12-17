@@ -355,6 +355,14 @@ def publicar_dados():
             gravar(juntas, PASTA_PAINEL / ARQUIVO_JUNTAS)
         if escopos:
             gravar(escopos, PASTA_PAINEL / ARQUIVO_ESCOPOS)
+        sem_data = Path(tmp) / painel_sistema_pcp.ARQUIVO_SEM_DATA
+        if sem_data.exists():
+            try:
+                gravar(sem_data, PASTA_PAINEL / sem_data.name)
+            except OSError:
+                logging.warning("Não consegui gravar %s (aberto no Excel?)", sem_data.name)
+            logging.info("Subsistemas que não pegaram a data da própria linha da 04: veja %s na pasta do painel",
+                         sem_data.name)
         gravar(html, PASTA_PAINEL / ARQUIVO_HTML)
     return PASTA_PAINEL / ARQUIVO_HTML
 
