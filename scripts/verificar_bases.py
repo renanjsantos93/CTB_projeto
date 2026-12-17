@@ -10,8 +10,8 @@ O que confere:
   2. Se a tabela da OLODUM tem as mesmas linhas da sua base (quantidade de linhas preenchidas).
      Diferença = a consulta não atualizou e a OLODUM ficou com os dados antigos. Na atualização só
      confere a DATAPLANEJADA (as outras são grandes e a leitura pela rede é lenta); rodando sozinho, todas.
-  3. A data planejada de cada subsistema no painel contra a 04-Dataplanejamento (coluna D = subsistema,
-     coluna E = data, a primeira linha de cada subsistema, como o PROCV da coluna DATA PLANEJADA).
+  3. Se o painel ficou com data planejada (ela vem direto da 04-Dataplanejamento, painel_datas.py).
+     A consulta DATAPLANEJADA da OLODUM só alimenta o PROCV da planilha: problema nela é só aviso.
 Devolve a lista de problemas (vazia = tudo confere).
 """
 import base64
@@ -22,7 +22,6 @@ import re
 import struct
 import sys
 import zipfile
-from collections import defaultdict
 from pathlib import Path
 
 import openpyxl
@@ -30,7 +29,6 @@ import openpyxl
 # Consulta da OLODUM -> aba da OLODUM onde ela é carregada (quando o nome da aba não é o da consulta).
 ABA_DA_CONSULTA = {"PCPHMWEB": "PCP_ATIVIDADE"}
 CONSULTA_DATAS = "DATAPLANEJADA"
-COL_SUBSISTEMA, COL_DATA = 3, 4  # colunas D e E da aba DATAPLANEJADA (0 = coluna A)
 
 
 def consultas_da_olodum(planilha):
@@ -69,31 +67,6 @@ def linhas_preenchidas(planilha, aba):
     return n
 
 
-def data_iso(v):
-    if hasattr(v, "date"):
-        return v.date().isoformat()
-    if isinstance(v, (int, float)) and 30000 < v < 80000:
-        return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(v))).isoformat()
-    m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})", str(v or "").strip())
-    if m:
-        return "%s-%02d-%02d" % (m.group(3), int(m.group(2)), int(m.group(1)))
-    return str(v or "").strip()
-
-
-def datas_da_base(planilha, aba):
-    """Subsistema -> data, a primeira linha de cada subsistema (como o PROCV)."""
-    datas = {}
-    wb = openpyxl.load_workbook(planilha, read_only=True, data_only=True)
-    for r in wb[aba].iter_rows(values_only=True):
-        if len(r) > COL_DATA and r[COL_SUBSISTEMA]:
-            datas.setdefault(str(r[COL_SUBSISTEMA]).strip(), r[COL_DATA])
-    wb.close()
-    return datas
-
-
-def fmt(iso):
-    return "%s/%s/%s" % (iso[8:10], iso[5:7], iso[:4]) if re.match(r"^\d{4}-\d{2}-\d{2}$", iso) else iso or "(vazio)"
-
 
 def verificar(planilha_olodum, painel_json=None, log=print, completo=False):
     problemas = []
@@ -102,23 +75,28 @@ def verificar(planilha_olodum, painel_json=None, log=print, completo=False):
         problemas.append(msg)
         log("PROBLEMA: " + msg)
 
+    def aviso_consulta(nome, msg):
+        # O painel lê as datas direto da 04-Dataplanejamento: a consulta DATAPLANEJADA só alimenta o PROCV
+        # da OLODUM, então o problema dela é só um aviso.
+        if nome == CONSULTA_DATAS:
+            log("Aviso (não afeta o painel, que lê as datas direto da 04-Dataplanejamento): " + msg)
+        else:
+            aviso(msg)
+
     try:
         consultas = consultas_da_olodum(planilha_olodum)
     except Exception as e:  # noqa: BLE001
         aviso("não consegui ler as consultas da OLODUM (%s)" % e)
         consultas = {}
-    fonte_datas = None
     for nome, (arquivo, aba, promove) in sorted(consultas.items()):
         caminho = Path(arquivo)
         if not caminho.exists():
             pasta, _, nome_arq = arquivo.rpartition("\\")
-            aviso('a consulta "%s" da OLODUM lê o arquivo "%s" (pasta %s), que não existe com esse nome; '
+            aviso_consulta(nome, 'a consulta "%s" da OLODUM lê o arquivo "%s" (pasta %s), que não existe com esse nome; '
                   "a OLODUM fica com os dados antigos dessa consulta. Acerte o nome do arquivo ou a fonte da "
                   "consulta (Dados > Consultas e Conexões)" % (nome, nome_arq, pasta.rpartition("\\")[2] or pasta))
             continue
         quando = datetime.datetime.fromtimestamp(caminho.stat().st_mtime).strftime("%d/%m/%Y %H:%M")
-        if nome == CONSULTA_DATAS:
-            fonte_datas = (caminho, aba)
         aba_olodum = ABA_DA_CONSULTA.get(nome, nome)
         # Contar as linhas das bases grandes (01, 02) pela rede leva minutos; na atualização, só a das datas.
         # Que cada consulta atualizou, o próprio Excel já conferiu (atualizar_olodum.conferir_consultas).
@@ -133,9 +111,8 @@ def verificar(planilha_olodum, painel_json=None, log=print, completo=False):
             continue
         if n_base is None:
             abas = openpyxl.load_workbook(caminho, read_only=True).sheetnames
-            aviso('a consulta "%s" busca a aba "%s" em %s, mas a aba não existe lá (abas do arquivo: %s); '
+            aviso_consulta(nome, 'a consulta "%s" busca a aba "%s" em %s, mas a aba não existe lá (abas do arquivo: %s); '
                   "a OLODUM fica com os dados antigos dessa consulta" % (nome, aba, caminho.name, ", ".join(abas)))
-            fonte_datas = None if nome == CONSULTA_DATAS else fonte_datas
             continue
         if n_olodum is None:
             log('Consulta "%s": %s (salvo em %s), %d linhas; aba "%s" não encontrada na OLODUM para comparar'
@@ -144,57 +121,25 @@ def verificar(planilha_olodum, painel_json=None, log=print, completo=False):
         # Sem "promover cabeçalho", a OLODUM ganha uma linha de cabeçalho a mais (Column1, Column2...).
         esperado = n_base if promove else n_base + 1
         if n_olodum != esperado:
-            aviso('a aba "%s" da OLODUM tem %d linhas e a base %s (salva em %s) tem %d: a consulta "%s" não '
+            aviso_consulta(nome, 'a aba "%s" da OLODUM tem %d linhas e a base %s (salva em %s) tem %d: a consulta "%s" não '
                   "atualizou" % (aba_olodum, n_olodum - 1, caminho.name, quando, esperado - 1, nome))
         else:
             log('OK  consulta "%s": %s (salva em %s), %d linhas iguais na OLODUM' % (nome, caminho.name, quando, n_olodum - 1))
 
-    # Painel quase todo sem data: o PROCV da DATA PLANEJADA não está achando a data na coluna E.
+    # Data planejada: o painel lê direto da 04-Dataplanejamento (painel_datas.py). Painel quase todo sem
+    # data = a 04 não tem os subsistemas da OLODUM, ou não tem datas.
     if painel_json and Path(painel_json).exists():
         try:
             linhas_painel = json.loads(Path(painel_json).read_text(encoding="utf-8"))
             total = sum(r["previsto"] for r in linhas_painel)
             com_data = sum(r["previsto"] for r in linhas_painel if re.match(r"^\d{4}-\d{2}-\d{2}$", r["data_planejada"]))
             if total and com_data < total / 2:
-                exemplo = ""
-                try:
-                    wb = openpyxl.load_workbook(planilha_olodum, read_only=True, data_only=True)
-                    aba = ABA_DA_CONSULTA.get(CONSULTA_DATAS, CONSULTA_DATAS)
-                    if aba in wb.sheetnames:
-                        cab = next(wb[aba].iter_rows(max_row=1, values_only=True), ())
-                        exemplo = (" Cabeçalho da aba %s da OLODUM: %s (o PROCV pega o subsistema na coluna D e a "
-                                   "data na coluna E)." % (aba, ", ".join(
-                                       "%s=%s" % (openpyxl.utils.get_column_letter(i + 1), c) for i, c in enumerate(cab))))
-                    wb.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                aviso("só %d de %d registros do painel têm data planejada: a coluna DATA PLANEJADA da PCP_ATIVIDADE "
-                      "está vindo vazia, 0 ou #N/D.%s" % (com_data, total, exemplo))
+                aviso("só %d de %d registros do painel têm data planejada: confira se a 04-Dataplanejamento tem "
+                      "uma coluna com os códigos de subsistema e outra com as datas" % (com_data, total))
+            elif total:
+                log("OK  data planejada: %d de %d registros do painel com data" % (com_data, total))
         except Exception as e:  # noqa: BLE001
             aviso("não consegui conferir as datas do painel (%s)" % e)
-
-    # Data planejada: painel x 04-Dataplanejamento.
-    if fonte_datas and painel_json and Path(painel_json).exists():
-        try:
-            base = datas_da_base(*fonte_datas)
-            painel = defaultdict(set)
-            for r in json.loads(Path(painel_json).read_text(encoding="utf-8")):
-                painel[r["subsistema"]].add(r["data_planejada"])
-            diferentes = []
-            for sub, datas in sorted(painel.items()):
-                if sub not in base:
-                    continue
-                esperado = data_iso(base[sub])
-                if re.match(r"^\d{4}-\d{2}-\d{2}$", esperado) and datas != {esperado}:
-                    diferentes.append("%s: painel %s, base %s" % (sub, ", ".join(sorted(fmt(d) for d in datas)), fmt(esperado)))
-            if diferentes:
-                aviso("%d subsistema(s) com data planejada diferente da %s, por exemplo: %s"
-                      % (len(diferentes), fonte_datas[0].name, "; ".join(diferentes[:5])))
-            else:
-                log("OK  data planejada: os %d subsistemas do painel que estão na %s têm a mesma data"
-                    % (sum(1 for s in painel if s in base), fonte_datas[0].name))
-        except Exception as e:  # noqa: BLE001
-            aviso("não consegui comparar as datas planejadas (%s)" % e)
     return problemas
 
 

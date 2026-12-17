@@ -241,7 +241,11 @@ def conferir_consultas(livro, comeco):
         except Exception:
             logging.info("Consulta %s: atualizada em %s", conexao.Name, quando)
             continue
-        if quando < comeco:
+        if quando < comeco and "DATAPLANEJADA" in conexao.Name.upper().replace(" ", ""):
+            # O painel lê as datas direto da 04-Dataplanejamento; essa consulta só alimenta o PROCV da OLODUM.
+            logging.info("Aviso: a consulta %s da OLODUM não atualizou (última: %s); o painel não usa, lê as "
+                         "datas direto da 04-Dataplanejamento", conexao.Name, quando.strftime("%d/%m/%Y %H:%M"))
+        elif quando < comeco:
             PROBLEMAS.append("a consulta %s da OLODUM não atualizou (última atualização: %s)"
                              % (conexao.Name, quando.strftime("%d/%m/%Y %H:%M")))
             logging.warning("PROBLEMA: %s", PROBLEMAS[-1])
@@ -296,6 +300,12 @@ def planilha_de_pastas():
     return max(achadas, key=lambda a: a.stat().st_mtime) if achadas else None
 
 
+def planilha_de_datas():
+    """A 04-Dataplanejamento da pasta de bases (a mais recente, se houver mais de uma)."""
+    achadas = [a for a in PASTA_BASES.glob("04-*plan*.xls*") if not a.name.startswith("~$")]
+    return max(achadas, key=lambda a: a.stat().st_mtime) if achadas else None
+
+
 def publicar_dados():
     """Gera a base e o Painel_OLODUM.html a partir da OLODUM salva e grava na pasta compartilhada."""
     PASTA_PAINEL.mkdir(parents=True, exist_ok=True)
@@ -307,9 +317,15 @@ def publicar_dados():
         protocolos = Path(tmp) / ARQUIVO_PROTOCOLOS
         escopos = Path(tmp) / ARQUIVO_ESCOPOS
         html = Path(tmp) / ARQUIVO_HTML
-        painel_sistema_pcp.main(str(PLANILHA_OLODUM), str(base), str(protocolos))
+        planilha_datas = planilha_de_datas()
+        if not planilha_datas:
+            PROBLEMAS.append("não achei a 04-Dataplanejamento em %s; a data planejada veio do PROCV da OLODUM"
+                             % PASTA_BASES)
+            logging.warning("PROBLEMA: " + PROBLEMAS[-1])
+        painel_sistema_pcp.main(str(PLANILHA_OLODUM), str(base), str(protocolos),
+                                str(em_xlsx(planilha_datas, tmp)) if planilha_datas else None)
         planilha_pend = planilha_de_pendencias()
-        for arq in (planilha_pend, PLANILHA_JUNTAS, planilha_de_pastas()):
+        for arq in (planilha_datas, planilha_pend, PLANILHA_JUNTAS, planilha_de_pastas()):
             if arq and Path(arq).exists():
                 logging.info("Lida direto pelo painel: %s (salva em %s)", Path(arq).name,
                              datetime.datetime.fromtimestamp(Path(arq).stat().st_mtime).strftime("%d/%m/%Y %H:%M"))

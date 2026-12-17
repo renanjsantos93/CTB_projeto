@@ -16,6 +16,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import openpyxl
 
@@ -101,16 +102,37 @@ def data_da_base(planilha, wb):
         os.path.getmtime(planilha), datetime.timezone.utc).replace(tzinfo=None)
 
 
-def main(planilha, saida, saida_pendentes=None):
+def painel_datas_norm(v):
+    return re.sub(r"\s+", " ", str(v or "")).strip().upper()
+
+
+def main(planilha, saida, saida_pendentes=None, planilha_datas=None):
     """Com <saida_pendentes>, grava também cada protocolo ainda não aprovado (um registro da PCP_ATIVIDADE
-    sem DATA DA APROVAÇÃO), com a tag, o objeto e a situação, para o quadro "Atividades pendentes"."""
+    sem DATA DA APROVAÇÃO), com a tag, o objeto e a situação, para o quadro "Atividades pendentes".
+    Com <planilha_datas> (a 04-Dataplanejamento), a data planejada de cada subsistema vem direto dela
+    (painel_datas.py); o subsistema que não está lá fica com a coluna DATA PLANEJADA da OLODUM."""
     wb = openpyxl.load_workbook(planilha, read_only=True, data_only=True)
     atualizado_em = data_da_base(planilha, wb).replace(microsecond=0).isoformat() + "Z"
     linhas = wb["PCP_ATIVIDADE"].iter_rows(values_only=True)
     cab = next(linhas)
+    datas_04 = {}
+    if planilha_datas:
+        import painel_datas
+        linhas = [v for v in linhas if any(v)]
+        i_sub = cab.index("SUBSISTEMA")
+        try:
+            datas_04, como = painel_datas.ler_datas(planilha_datas, {v[i_sub] for v in linhas if len(v) > i_sub})
+            datas_04 = {painel_datas_norm(k): v for k, v in datas_04.items()}
+            print("Data planejada lida direto de %s (%s)" % (Path(planilha_datas).name, como))
+        except Exception as e:  # noqa: BLE001
+            print("AVISO: não consegui ler as datas de %s (%s); uso a coluna DATA PLANEJADA da OLODUM"
+                  % (Path(planilha_datas).name, e))
+        if not datas_04:
+            print("AVISO: a %s não deu nenhuma data; uso a coluna DATA PLANEJADA da OLODUM"
+                  % Path(planilha_datas).name)
     col_planejada = coluna(cab, "DATA PLANEJADA")
     col_grupo = coluna(cab, "GRUPO DE SUBSISTEMA")
-    if col_planejada not in cab:
+    if col_planejada not in cab and not planilha_datas:
         print("AVISO: a coluna DATA PLANEJADA não existe na PCP_ATIVIDADE; o painel fica sem datas planejadas")
     agg = defaultdict(lambda: dict(previsto=0, executado=0, verificado=0, aprovado=0, reprovado=0))
     descricoes = {}
@@ -130,8 +152,11 @@ def main(planilha, saida, saida_pendentes=None):
         etapa = etapa_da_fase(r["FASE"])
         atividade = re.sub(r"\s*\(\s*449\.[^)]*\)\s*$", "", r["ATIVIDADE"] or "").strip()
         atividade = re.sub(r"\s*-\s*$", "", atividade)
-        planejada = data_planejada(r.get(col_planejada))
-        zerados += isinstance(r.get(col_planejada), datetime.time) or r.get(col_planejada) == 0
+        if painel_datas_norm(subsistema) in datas_04:
+            planejada = datas_04[painel_datas_norm(subsistema)]
+        else:
+            planejada = data_planejada(r.get(col_planejada))
+            zerados += isinstance(r.get(col_planejada), datetime.time) or r.get(col_planejada) == 0
         skid = depara(r.get("DEPARA DE SKID"), "Skid não cadastrado")
         area = depara(r.get("DEPARA DE AREA"), "Área não cadastrada")
         fornecedor = depara(r.get("FORNECEDOR"), "Fornecedor não cadastrado")
@@ -183,7 +208,7 @@ def main(planilha, saida, saida_pendentes=None):
             json.dump(pendentes, f, ensure_ascii=False, separators=(",", ":"))
     com_data = sum(r["previsto"] for r in rows if re.match(r"^\d{4}-\d{2}-\d{2}$", r["data_planejada"]))
     print(f"{len(rows)} linhas, {sum(r['previsto'] for r in rows)} registros, {com_data} com data planejada")
-    if zerados:
+    if zerados and not datas_04:
         print(f"AVISO: {zerados} registros com DATA PLANEJADA = 0 (no Excel aparece 00/01/1900 ou 00:00:00): o PROCV "
               "acha o subsistema na coluna D da aba DATAPLANEJADA, mas a coluna E dessa linha está vazia. Confira se a "
               "data continua na coluna E da 04-Dataplanejamento; no painel esses registros ficam sem data planejada")
@@ -193,4 +218,4 @@ def main(planilha, saida, saida_pendentes=None):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:5])
